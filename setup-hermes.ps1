@@ -118,17 +118,22 @@ Write-Ok "Windows build $build - пакет MSIX поддерживается"
 function Test-Direct {
     $probe = "$FeedBase/releases/win32/$Channel/$Channel.appinstaller"
 
-    # Invoke-WebRequest и curl.exe ходят разными TLS-стеками: Cloudflare режет
-    # один и пропускает другой. Проверяем оба, прежде чем включать VPN.
+    # Проверяем настоящим GET, а не HEAD: Cloudflare может отдавать на HEAD
+    # не то же, что на GET, а нам важно ровно то, что будет при скачивании.
+    # Два разных TLS-стека: Cloudflare режет curl и иногда пропускает
+    # Invoke-WebRequest.
     try {
-        $r = Invoke-WebRequest -Uri $probe -UseBasicParsing -TimeoutSec 15 -Method Head
-        if ($r.StatusCode -eq 200) { return 'Invoke-WebRequest' }
+        $r = Invoke-WebRequest -Uri $probe -UseBasicParsing -TimeoutSec 15
+        if ($r.StatusCode -eq 200 -and $r.Content -match 'Nous Research') { return 'Invoke-WebRequest' }
     }
     catch { }
 
     if (Test-Path $Curl) {
-        & $Curl -sI -o $null -m 15 $probe 2>$null
-        if ($LASTEXITCODE -eq 0) { return 'curl' }
+        # ВАЖНО: curl без --fail возвращает 0 даже на 403 - HTTP-код не считается
+        # сбоем транспорта. Поэтому смотрим %{http_code}, а не $LASTEXITCODE.
+        $raw = & $Curl -s -o NUL -m 15 -w '%{http_code}' $probe 2>$null
+        $code = ("$raw" -replace '[^0-9]', '')
+        if ($code -eq '200') { return 'curl' }
     }
     return $null
 }
@@ -381,7 +386,11 @@ $feedFile = Join-Path $tmp 'feed.appinstaller'
 Write-Step 'Читаю дескриптор пакета'
 if ($proxyUrl) { & $Curl -sS -L --fail --retry 3 -x $proxyUrl -o $feedFile $feedUrl }
 else           { & $Curl -sS -L --fail --retry 3 -o $feedFile $feedUrl }
-if ($LASTEXITCODE -ne 0) { Fail 'Не удалось получить дескриптор' }
+if ($LASTEXITCODE -ne 0) {
+    Write-Warn 'Дескриптор не отдался. Это блокировка Cloudflare, не ошибка скрипта.'
+    Write-Warn 'Варианты: включить VPN и запустить снова, либо задать -ProxyPort <порт> при подключённом Happ.'
+    Fail 'Не удалось получить дескриптор'
+}
 
 $feed = Get-Content $feedFile -Raw
 if ($feed -notmatch 'Nous Research') { Fail 'Дескриптор не от Nous Research - прерываю' }
