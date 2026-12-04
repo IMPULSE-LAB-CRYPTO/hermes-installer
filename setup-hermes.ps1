@@ -30,6 +30,12 @@
 .PARAMETER WaitMinutes
     Сколько ждать подключения подписки в Happ. По умолчанию 20.
 
+.PARAMETER SubscriptionUrl
+    Ссылка на подписку. Если задана, скрипт добавит её в Happ через deep link
+    happ://add/<url> и подключится через happ://connect - без кликов в GUI.
+    ВНИМАНИЕ: это учётные данные. Не коммить в репозиторий, не передавать
+    в чат. Ссылка нужна только на время скачивания.
+
 .PARAMETER DryRun
     Показать план для текущего состояния машины и выйти.
 
@@ -51,6 +57,8 @@ param(
     [switch]$RemoveHapp,
 
     [int]$WaitMinutes = 20,
+
+    [string]$SubscriptionUrl = '',
 
     [switch]$DryRun
 )
@@ -77,6 +85,21 @@ function Remove-SafeDir {
     param([string]$Path)
     try { if (Test-Path -LiteralPath $Path) { [System.IO.Directory]::Delete($Path, $true) } }
     catch { Write-Warn "Не удалось удалить каталог: $Path" }
+}
+
+# Deep link в Happ. Регистрируется установщиком в HKLM\Software\Classes\happ,
+# команда: "C:\Program Files\FlyFrogLLC\Happ\Happ.exe" "%1".
+function Invoke-HappLink {
+    param([string]$Link, [string]$What)
+    try {
+        Start-Process -FilePath $Link
+        Write-Ok "Happ: $What"
+        return $true
+    }
+    catch {
+        Write-Warn "Deep link не сработал ($What): $($_.Exception.Message)"
+        return $false
+    }
 }
 
 # ------------------------------------------------------------------ состояние
@@ -162,7 +185,12 @@ if ($DryRun) {
         'install-happ' {
             $installed = Test-Path (Join-Path ${env:ProgramFiles} 'FlyFrogLLC\Happ\Happ.exe')
             Write-Dim "маршрут:   поставить Happ ($(if ($installed) { 'уже установлен, только запустить' } else { 'скачать с GitHub и поставить' }))"
-            Write-Dim "ожидание:  до $WaitMinutes мин на ввод подписки"
+            if ($SubscriptionUrl) {
+                Write-Dim 'подписка:  передана, добавлю через happ://add/ и включу happ://connect'
+            }
+            else {
+                Write-Dim "ожидание:  до $WaitMinutes мин на ввод подписки"
+            }
         }
     }
     Write-Dim 'дальше:    скачать пакет, проверить, установить, открыть Hermes'
@@ -257,15 +285,26 @@ function Wait-ForProxy {
 
     Write-Host ''
     Write-Host '  ─────────────────────────────────────────────────────────────' -ForegroundColor Cyan
-    Write-Host '   ЧТО СДЕЛАТЬ В HAPP (это единственный ручной шаг):' -ForegroundColor Cyan
-    Write-Host ''
-    Write-Host '     1. Вставить свою подписку:  + / Add subscription -> ссылка' -ForegroundColor White
-    Write-Host '     2. Выбрать сервер из списка' -ForegroundColor White
-    Write-Host '     3. Нажать большую кнопку подключения' -ForegroundColor White
-    Write-Host '     4. Дождаться статуса «Connected»' -ForegroundColor White
-    Write-Host ''
-    Write-Host '   Скрипт сам увидит, что прокси поднялся, и продолжит.' -ForegroundColor Cyan
-    Write-Host '   Учётные данные вводятся только в Happ - скрипт их не видит.' -ForegroundColor Cyan
+    if ($SubscriptionUrl) {
+        Write-Host '   ПОДПИСКА ПЕРЕДАНА СКРИПТУ - добавление автоматическое.' -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '   Если Happ ещё не подключился, проверь в его окне:' -ForegroundColor White
+        Write-Host '     1. Сервер выбран (лучше Германия)' -ForegroundColor White
+        Write-Host '     2. Статус «Connected»' -ForegroundColor White
+        Write-Host ''
+        Write-Host '   Можно нажать «Подключить» вручную - скрипт продолжит сам.' -ForegroundColor Cyan
+    }
+    else {
+        Write-Host '   ЧТО СДЕЛАТЬ В HAPP (это единственный ручной шаг):' -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '     1. Вставить свою подписку:  + / Add subscription -> ссылка' -ForegroundColor White
+        Write-Host '     2. Выбрать сервер из списка' -ForegroundColor White
+        Write-Host '     3. Нажать большую кнопку подключения' -ForegroundColor White
+        Write-Host '     4. Дождаться статуса «Connected»' -ForegroundColor White
+        Write-Host ''
+        Write-Host '   Скрипт сам увидит, что прокси поднялся, и продолжит.' -ForegroundColor Cyan
+        Write-Host '   Учётные данные вводятся только в Happ - скрипт их не видит.' -ForegroundColor Cyan
+    }
     Write-Host '  ─────────────────────────────────────────────────────────────' -ForegroundColor Cyan
     Write-Host ''
 
@@ -296,6 +335,22 @@ $weInstalledHapp = ($mode -eq 'install-happ')
 if ($mode -eq 'install-happ') {
     $happExe = Install-Happ
     Start-Happ -Exe $happExe
+
+    if ($SubscriptionUrl) {
+        # Полная автоматизация: подписка добавляется и включается через deep link,
+        # кликать в GUI не нужно.
+        Write-Step 'Добавляю подписку через deep link happ://add/'
+        $addLink = 'happ://add/' + $SubscriptionUrl
+        if (Invoke-HappLink -Link $addLink -What 'подписка добавлена') {
+            Start-Sleep -Seconds 8
+            Write-Step 'Подключаюсь через happ://connect'
+            Invoke-HappLink -Link 'happ://connect' -What 'команда подключения отправлена' | Out-Null
+        }
+        else {
+            Write-Warn 'Добавь подписку вручную в окне Happ.'
+        }
+    }
+
     $port = Wait-ForProxy -TimeoutMinutes $WaitMinutes
     $mode = 'proxy'
 }
@@ -407,6 +462,10 @@ catch {
 if (-not $KeepSubscription -and $usedHapp) {
     Write-Host ''
     Write-Step 'Убираю данные подписки Happ'
+
+    # Сначала просим Happ отключиться штатно, чтобы он убрал TUN-маршруты сам.
+    Invoke-HappLink -Link 'happ://disconnect' -What 'команда отключения отправлена' | Out-Null
+    Start-Sleep -Seconds 3
 
     foreach ($n in 'Happ', 'happd', 'xray', 'sing-box') {
         Get-Process -Name $n -ErrorAction SilentlyContinue | ForEach-Object {
