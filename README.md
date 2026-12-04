@@ -2,35 +2,77 @@
 
 Скрипты, которые определяют систему и ставят [Hermes Agent](https://hermes-agent.nousresearch.com/)
 готовым пакетом. Нужны в первую очередь там, где официальный CDN
-`hermes-assets.nousresearch.com` отдаёт **403 Forbidden** (Cloudflare WAF):
-всё остальное скрипты тянут с `github.com`, а он не блокируется.
+`hermes-assets.nousresearch.com` отдаёт **403 Forbidden** (Cloudflare WAF).
 
-## Быстрый запуск
+## Главный скрипт: `setup-hermes.ps1` (Windows)
 
-### Windows 11 (сборка 22621 и новее)
+Один запуск, три автоматических маршрута:
 
-В PowerShell:
+| Состояние машины | Что делает скрипт |
+|---|---|
+| CDN доступен напрямую | качает пакет, ставит, открывает Hermes |
+| CDN недоступен, но есть локальный прокси Happ | качает через прокси |
+| CDN недоступен и прокси нет | ставит Happ с GitHub, ждёт подключения подписки, качает через прокси, ставит Hermes, убирает подписку, спрашивает про удаление Happ |
+
+```powershell
+irm https://raw.githubusercontent.com/IMPULSE-LAB-CRYPTO/hermes-installer/main/setup-hermes.ps1 -OutFile "$env:TEMP\setup-hermes.ps1"
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\setup-hermes.ps1" -DryRun
+```
+
+`-DryRun` покажет план для этой машины и ничего не изменит. Убрать `-DryRun` —
+и скрипт выполнит его.
+
+| Флаг | Что делает |
+|---|---|
+| `-Channel stable\|canary` | канал сборки, по умолчанию `stable` |
+| `-ProxyPort 10809` | нестандартный порт прокси Happ |
+| `-WaitMinutes 20` | сколько ждать подключения подписки |
+| `-KeepSubscription` | не удалять данные подписки после установки |
+| `-RemoveHapp` | удалить Happ без вопроса в конце |
+| `-DryRun` | только показать план |
+
+Ручных шагов в маршруте с Happ ровно три: вставить подписку в Happ, нажать
+«Подключить», в конце ответить на вопрос про удаление Happ. Учётные данные
+подписки скрипт не запрашивает и не хранит — он видит только локальный порт.
+
+### Почему Happ ставится сам
+
+У Happ есть официальные релизы на GitHub
+([Happ-proxy/happ-desktop](https://github.com/Happ-proxy/happ-desktop/releases)),
+а GitHub не блокируется. Скрипт берёт `setup-Happ.x64.exe` из последнего релиза
+и ставит тихо: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /NOICONS`
+— без UAC и без ярлыков. Если тихая установка почему-то не сработает, скрипт
+запускает обычный установщик и ждёт, пока мастер пройдут руками.
+
+## Остальные скрипты
+
+### `install.ps1` / `install.sh` — без VPN вообще
+
+Ставят Hermes из исходников: всё тянется с `github.com`, CDN не нужен совсем.
+Плата — 20-40 минут сборки вместо 5 минут установки.
 
 ```powershell
 irm https://raw.githubusercontent.com/IMPULSE-LAB-CRYPTO/hermes-installer/main/install.ps1 | iex
 ```
 
-### macOS (Apple Silicon, Ventura 13 и новее)
-
-В Terminal:
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IMPULSE-LAB-CRYPTO/hermes-installer/main/install.sh | bash
 ```
 
-### Linux
+### `happ-fetch.ps1` / `happ-fetch.sh` — только скачать через прокси
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/IMPULSE-LAB-CRYPTO/hermes-installer/main/install.sh | bash
-```
+Если Happ уже настроен и подключён, эти скрипты качают пакет через его локальный
+порт, ставят и убирают подписку по флагу `-Cleanup`. Полезно, когда Hermes уже
+стоит, а нужно обновить пакет.
 
-Готового AppImage официально не публикуется, поэтому на Linux скрипт ставит
-из исходников со сборкой Electron (`install.sh --include-desktop`), это 20-40 минут.
+## Ограничения по платформам
+
+| Система | Пакет | Примечание |
+|---|---|---|
+| Windows 11 22H2+ (build 22621+) | MSIX, ~4 ГБ | x64 и ARM64 |
+| Windows 10 / 11 до 22H2 | нет | только исходники, `-IncludeDesktop` |
+| macOS 13+ на Apple Silicon | DMG, ~0.9 ГБ | Intel-маки не поддерживаются пакетом |
+| Linux x86_64 / arm64 | нет | сборка из исходников |
 
 ## Что делает скрипт
 
