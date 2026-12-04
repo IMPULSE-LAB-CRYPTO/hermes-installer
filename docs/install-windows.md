@@ -217,6 +217,109 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\sh.ps1" -SubscriptionUrl "ht
 
 ---
 
+## Установка зависла на «Preparing Node dependencies…»
+
+Этот шаг запускает `scripts/build/node-deps.mjs` → `pnpm install` для трёх
+workspace'ей (`ui-tui`, `web`, `apps/desktop`) плюс скачивание бинарника Electron
+44.10.2 (~110 МБ с GitHub). Вывод pnpm в неинтерактивную консоль почти не идёт,
+поэтому «тишина» - норма, а не признак смерти.
+
+Сколько это занимает: 5-15 минут на быстром канале, до 40 минут при медленном
+интернете или активном антивирусе.
+
+### Проверить, что процесс жив
+
+```powershell
+Get-Process node, pnpm -ErrorAction SilentlyContinue |
+  Select-Object ProcessName, Id, @{n='CPU_s';e={[math]::Round($_.CPU,1)}}, @{n='RAM_MB';e={[math]::Round($_.WorkingSet64/1MB)}}
+```
+
+Если `node`/`pnpm` в списке и `CPU_s` растёт между двумя запусками команды -
+установка работает.
+
+### Проверить, растёт ли pnpm-store
+
+```powershell
+$store = "$env:LOCALAPPDATA\pnpm\store"
+while ($true) {
+  if (Test-Path $store) {
+    $mb = [math]::Round((Get-ChildItem $store -Recurse -File -ErrorAction SilentlyContinue |
+          Measure-Object Length -Sum).Sum / 1MB)
+    "{0}  {1} МБ" -f (Get-Date -Format HH:mm:ss), $mb
+  } else { "store ещё не создан" }
+  Start-Sleep -Seconds 15
+}
+```
+
+Число растёт - пакеты качаются. Стоит на месте больше 3 минут - сеть или
+антивирус.
+
+### Посмотреть лог
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\hermes\logs\install.log" -Tail 40 -Wait
+```
+
+### Что чаще всего тормозит
+
+| Причина | Признак | Решение |
+|---|---|---|
+| Антивирус сканирует каждый распакованный файл | CPU у `MsMpEng.exe` или 360 высокий, store почти не растёт | исключение на `%LOCALAPPDATA%\hermes` и `%LOCALAPPDATA%\pnpm` |
+| Медленный канал | store растёт, но медленно | подождать или сменить сеть |
+| Блокировка `registry.npmjs.org` | store не растёт, в логе `ETIMEDOUT`/`ECONNRESET` | VPN или зеркало npm |
+| Мало места на диске | в логе `ENOSPC` | освободить 3-5 ГБ |
+
+Проверить доступность npm-реестра и GitHub-релизов:
+
+```powershell
+foreach ($u in 'https://registry.npmjs.org/react',
+               'https://github.com/electron/electron/releases/latest') {
+  try { $c = (Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 15).StatusCode } catch { $c = 'ERR' }
+  '{0,-5} {1}' -f $c, $u
+}
+```
+
+### Прервать и продолжить
+
+Прерывать безопасно: `Ctrl+C`. Повторный запуск установщика переиспользует
+скачанное (флаг `--reuse` в `node-deps.mjs`), а не начинает заново.
+
+---
+
+## Скрипт говорит «CDN доступен», но скачивание падает с 403
+
+Это была ошибка в версии `setup-hermes.ps1` до 5 декабря 2026, уже исправлена.
+Причина поучительная: **`curl` без `--fail` возвращает код выхода 0 даже на
+HTTP 403** - для curl ошибкой считается только сбой транспорта, а не HTTP-статус.
+
+Проверить самому:
+
+```powershell
+$u = 'https://hermes-assets.nousresearch.com/releases/win32/stable/stable.appinstaller'
+& "$env:SystemRoot\System32\curl.exe" -sI -m 15 $u > $null 2>&1
+"без --fail: $LASTEXITCODE"     # 0, хотя ответ 403
+& "$env:SystemRoot\System32\curl.exe" -sI --fail -m 15 $u > $null 2>&1
+"с --fail:   $LASTEXITCODE"     # 22
+```
+
+Правильная проверка - смотреть код ответа, а не код выхода:
+
+```powershell
+$code = & "$env:SystemRoot\System32\curl.exe" -s -o NUL -m 15 -w '%{http_code}' $u
+"HTTP: $code"                   # 403
+```
+
+Если видишь «CDN доступен» и следом 403 - обнови скрипт:
+
+```powershell
+Invoke-WebRequest 'https://raw.githubusercontent.com/IMPULSE-LAB-CRYPTO/hermes-installer/main/setup-hermes.ps1' -OutFile "$env:TEMP\sh.ps1"
+```
+
+Или просто не пользуйся `setup-hermes.ps1` в заблокированной сети: ставь из
+исходников (`install.ps1 -IncludeDesktop`), там CDN не нужен вообще.
+
+---
+
 ## Что делать, если установка вернула exit 1
 
 Частая картина:
